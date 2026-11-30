@@ -26,13 +26,14 @@ can be built, and falls back to the **dev server** if the build fails. See
 ./startup.sh                 # auto: prod build if possible, else dev
 ```
 
-Control it with three environment variables:
+Control it with four environment variables:
 
 | Variable | Default | Meaning |
 |----------|---------|---------|
 | `SOVIET_RADIO_MODE` | `auto` | `auto` = production build if `dist/` exists or can be built, else dev server; `dev` = always the Vite dev server (hot reload); `prod` = always the production build, hard-fail if it cannot be built |
 | `SOVIET_RADIO_LOG` | `/tmp/soviet-radio.log` | Where the server logs are written |
 | `SOVIET_RADIO_PORT` | `8080` | Port the server listens on and the port-busy check probes |
+| `SOVIET_RADIO_PID` | `/tmp/soviet-radio.<port>.pid` | Where `startup.sh` records the backgrounded server PID and `stop.sh` reads it from |
 
 ```bash
 SOVIET_RADIO_MODE=dev ./startup.sh          # force dev server
@@ -59,7 +60,29 @@ distinguished (issue #14, issue #18):
 
 The port is fixed at 8080 by default; set `SOVIET_RADIO_PORT` to override
 it (used by the CI guard, `src/lib/startup-sh.test.ts`, which runs
-`startup.sh` against a stub responder on an ephemeral port).
+`startup.sh` against a stub responder on an ephemeral port). The post-start
+readiness wait loop applies the same `"Soviet Radio"` marker check so a
+foreign HTTP 200 appearing after startup cannot pass readiness (issue #20).
+
+## Stopping the server
+
+`startup.sh` records the backgrounded server PID in `/tmp/soviet-radio.<port>.pid`
+(overridable via `SOVIET_RADIO_PID`) and automatically terminates the child
+and removes the PID file if startup fails to become ready (issue #21).
+
+To stop a running server started by `startup.sh`:
+
+```bash
+chmod +x stop.sh && ./stop.sh
+# or with custom port / PID file overrides:
+SOVIET_RADIO_PORT=9000 ./stop.sh
+SOVIET_RADIO_PID=/var/run/soviet-radio.pid ./stop.sh
+```
+
+`stop.sh` reads the recorded PID, terminates the process (escalating to
+`SIGKILL` if it does not exit promptly), and removes the PID file. If the
+PID file is missing or points to a process that is no longer running,
+`stop.sh` cleans up any stale PID file and exits 0.
 
 ## Features
 
@@ -127,7 +150,8 @@ top of it:
 | `npm run build` | Production build (emits `dist/`) |
 | `npm run preview` | Serve the production build on `0.0.0.0:8080` |
 | `npm run typecheck` | TypeScript check |
-| `./startup.sh` | Serve prod build (or fall back to dev) on `0.0.0.0:8080`; if 8080 is already taken it announces the owner PID instead of no-oping silently. See *Running in production* |
+| `./startup.sh` | Serve prod build (or fall back to dev) on `0.0.0.0:8080`; if 8080 is already taken it announces the owner PID instead of no-oping silently, and records the server PID to `/tmp/soviet-radio.<port>.pid`. See *Running in production* |
+| `./stop.sh` | Stop the backgrounded server recorded in `SOVIET_RADIO_PID` (default `/tmp/soviet-radio.<port>.pid`) and remove the PID file. See *Stopping the server* |
 
 ## Streams
 

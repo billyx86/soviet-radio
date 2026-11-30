@@ -13,6 +13,25 @@ LOG_FILE="${SOVIET_RADIO_LOG:-/tmp/soviet-radio.log}"
 MODE="${SOVIET_RADIO_MODE:-auto}"
 
 PORT="${SOVIET_RADIO_PORT:-8080}"
+# PID file for the backgrounded server (issue #21), overridable via
+# SOVIET_RADIO_PID so multiple instances or tests never collide.
+PID_FILE="${SOVIET_RADIO_PID:-/tmp/soviet-radio.$PORT.pid}"
+
+# Returns 0 iff the supplied HTML body carries the app's title marker
+# ("Soviet Radio" from index.html, present in both dev and production builds).
+has_app_marker() {
+  case "$1" in
+    *"Soviet Radio"*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# Probe http://127.0.0.1:$PORT/ and succeed only when it responds 2xx with
+# the app's marker (issues #18, #20).
+is_soviet_radio_up() {
+  _body=$(curl -sf --max-time "${1:-1}" "http://127.0.0.1:$PORT/") || return 1
+  has_app_marker "$_body"
+}
 
 # If $PORT is already serving, say so instead of exiting silently (issue #14):
 # name the port and, best-effort, the process that owns it, so an operator can
@@ -24,54 +43,47 @@ PORT="${SOVIET_RADIO_PORT:-8080}"
 # index.html, present in both dev and production builds — before claiming
 # the radio is up. A foreign service gets an explicit "NOT started" notice
 # and a non-zero exit so orchestrators don't treat the no-op as success.
-marker_present=0
-if body=$(curl -sf --max-time 2 "http://127.0.0.1:$PORT/"); then
-  case "$body" in
-    *"Soviet Radio"*) marker_present=1 ;;
-  esac
-fi
-
-if [ "$marker_present" = "1" ]; then
-  owner_pid=""
-  if command -v lsof >/dev/null 2>&1; then
-    owner_pid=$(lsof -i ":$PORT" -sTCP:LISTEN -t 2>/dev/null | head -1 || true)
-  elif command -v ss >/dev/null 2>&1; then
-    owner_pid=$(ss -tlnp "sport = :$PORT" 2>/dev/null \
-      | grep -o 'pid=[0-9]*' | head -1 | cut -d= -f2 || true)
-  fi
-  if [ -n "$owner_pid" ]; then
-    notice="startup.sh: port $PORT is already serving soviet-radio (pid $owner_pid) - soviet-radio is already up, nothing started (issue #14)"
-  else
-    notice="startup.sh: port $PORT is already serving soviet-radio - soviet-radio is already up, nothing started (issue #14)"
-  fi
-  echo "$notice"
-  # Log file may be unwritable; that must not mask the stdout notice.
-  echo "$notice" >>"$LOG_FILE" 2>/dev/null || true
-  exit 0
-fi
-
-if curl -sf -o /dev/null --max-time 2 "http://127.0.0.1:$PORT/"; then
-  owner_pid=""
-  owner_name=""
-  if command -v lsof >/dev/null 2>&1; then
-    owner_pid=$(lsof -i ":$PORT" -sTCP:LISTEN -t 2>/dev/null | head -1 || true)
-    if [ -n "$owner_pid" ]; then
-      owner_name=$(lsof -i ":$PORT" -sTCP:LISTEN 2>/dev/null | awk 'NR==2 {print $1}')
+if _pre_body=$(curl -sf --max-time 2 "http://127.0.0.1:$PORT/"); then
+  if has_app_marker "$_pre_body"; then
+    owner_pid=""
+    if command -v lsof >/dev/null 2>&1; then
+      owner_pid=$(lsof -i ":$PORT" -sTCP:LISTEN -t 2>/dev/null | head -1 || true)
+    elif command -v ss >/dev/null 2>&1; then
+      owner_pid=$(ss -tlnp "sport = :$PORT" 2>/dev/null \
+        | grep -o 'pid=[0-9]*' | head -1 | cut -d= -f2 || true)
     fi
-  elif command -v ss >/dev/null 2>&1; then
-    owner_pid=$(ss -tlnp "sport = :$PORT" 2>/dev/null \
-      | grep -o 'pid=[0-9]*' | head -1 | cut -d= -f2 || true)
-  fi
-  if [ -n "$owner_pid" ] && [ -n "$owner_name" ]; then
-    notice="startup.sh: port $PORT is held by an unknown service (pid $owner_pid, $owner_name) - soviet-radio was NOT started (issue #18)"
-  elif [ -n "$owner_pid" ]; then
-    notice="startup.sh: port $PORT is held by an unknown service (pid $owner_pid) - soviet-radio was NOT started (issue #18)"
+    if [ -n "$owner_pid" ]; then
+      notice="startup.sh: port $PORT is already serving soviet-radio (pid $owner_pid) - soviet-radio is already up, nothing started (issue #14)"
+    else
+      notice="startup.sh: port $PORT is already serving soviet-radio - soviet-radio is already up, nothing started (issue #14)"
+    fi
+    echo "$notice"
+    # Log file may be unwritable; that must not mask the stdout notice.
+    echo "$notice" >>"$LOG_FILE" 2>/dev/null || true
+    exit 0
   else
-    notice="startup.sh: port $PORT is held by an unknown service - soviet-radio was NOT started (issue #18)"
+    owner_pid=""
+    owner_name=""
+    if command -v lsof >/dev/null 2>&1; then
+      owner_pid=$(lsof -i ":$PORT" -sTCP:LISTEN -t 2>/dev/null | head -1 || true)
+      if [ -n "$owner_pid" ]; then
+        owner_name=$(lsof -i ":$PORT" -sTCP:LISTEN 2>/dev/null | awk 'NR==2 {print $1}')
+      fi
+    elif command -v ss >/dev/null 2>&1; then
+      owner_pid=$(ss -tlnp "sport = :$PORT" 2>/dev/null \
+        | grep -o 'pid=[0-9]*' | head -1 | cut -d= -f2 || true)
+    fi
+    if [ -n "$owner_pid" ] && [ -n "$owner_name" ]; then
+      notice="startup.sh: port $PORT is held by an unknown service (pid $owner_pid, $owner_name) - soviet-radio was NOT started (issue #18)"
+    elif [ -n "$owner_pid" ]; then
+      notice="startup.sh: port $PORT is held by an unknown service (pid $owner_pid) - soviet-radio was NOT started (issue #18)"
+    else
+      notice="startup.sh: port $PORT is held by an unknown service - soviet-radio was NOT started (issue #18)"
+    fi
+    echo "$notice" >&2
+    echo "$notice" >>"$LOG_FILE" 2>/dev/null || true
+    exit 1
   fi
-  echo "$notice" >&2
-  echo "$notice" >>"$LOG_FILE" 2>/dev/null || true
-  exit 1
 fi
 
 if [ ! -d node_modules ]; then
@@ -98,16 +110,30 @@ if [ "$run_prod" = "1" ]; then
 else
   npx vite --host 0.0.0.0 --port "$PORT" >>"$LOG_FILE" 2>&1 &
 fi
+SERVER_PID=$!
+printf '%s\n' "$SERVER_PID" >"$PID_FILE"
 
-# Wait briefly for the server to bind
+# Wait briefly for soviet-radio itself to bind and answer with its marker
+# (issue #20: a foreign HTTP 200 on the port must not pass readiness).
 i=0
 while [ "$i" -lt 30 ]; do
-  if curl -sf -o /dev/null --max-time 1 "http://127.0.0.1:$PORT/"; then
+  if is_soviet_radio_up 1; then
     exit 0
   fi
   i=$((i + 1))
   sleep 0.5
 done
+
+# Clean up the backgrounded child and stale PID file on readiness failure
+# (issue #21) so a failed start does not leave an orphan process behind.
+if kill "$SERVER_PID" 2>/dev/null; then
+  sleep 0.1
+  if kill -0 "$SERVER_PID" 2>/dev/null; then
+    kill -9 "$SERVER_PID" 2>/dev/null || true
+  fi
+  wait "$SERVER_PID" 2>/dev/null || true
+fi
+rm -f "$PID_FILE"
 
 echo "Server did not become ready; see $LOG_FILE" >&2
 exit 1
