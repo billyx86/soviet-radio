@@ -26,7 +26,7 @@ can be built, and falls back to the **dev server** if the build fails. See
 ./startup.sh                 # auto: prod build if possible, else dev
 ```
 
-Control it with four environment variables:
+Control it with five environment variables:
 
 | Variable | Default | Meaning |
 |----------|---------|---------|
@@ -34,6 +34,7 @@ Control it with four environment variables:
 | `SOVIET_RADIO_LOG` | `/tmp/soviet-radio.log` | Where the server logs are written |
 | `SOVIET_RADIO_PORT` | `8080` | Port the server listens on and the port-busy check probes |
 | `SOVIET_RADIO_PID` | `/tmp/soviet-radio.<port>.pid` | Where `startup.sh` records the backgrounded server PID and `stop.sh` reads it from |
+| `SOVIET_RADIO_STARTUP_TIMEOUT_SECONDS` | `15` | Maximum seconds `startup.sh` waits in its post-start readiness loop (polled every `0.5s`, so default = 30 checks; must be a positive integer) |
 
 ```bash
 SOVIET_RADIO_MODE=dev ./startup.sh          # force dev server
@@ -62,7 +63,9 @@ The port is fixed at 8080 by default; set `SOVIET_RADIO_PORT` to override
 it (used by the CI guard, `src/lib/startup-sh.test.ts`, which runs
 `startup.sh` against a stub responder on an ephemeral port). The post-start
 readiness wait loop applies the same `"Soviet Radio"` marker check so a
-foreign HTTP 200 appearing after startup cannot pass readiness (issue #20).
+foreign HTTP 200 appearing after startup cannot pass readiness (issue #20),
+and its duration can be tuned via `SOVIET_RADIO_STARTUP_TIMEOUT_SECONDS`
+(default `15` seconds, polled every `0.5s`; issue #24).
 
 ## Stopping the server
 
@@ -79,10 +82,14 @@ SOVIET_RADIO_PORT=9000 ./stop.sh
 SOVIET_RADIO_PID=/var/run/soviet-radio.pid ./stop.sh
 ```
 
-`stop.sh` reads the recorded PID, terminates the process (escalating to
-`SIGKILL` if it does not exit promptly), and removes the PID file. If the
-PID file is missing or points to a process that is no longer running,
-`stop.sh` cleans up any stale PID file and exits 0.
+`stop.sh` reads the recorded PID, verifies the running process looks like
+soviet-radio's backgrounded Vite server before signaling (issue #23),
+terminates it (escalating to `SIGKILL` if it does not exit promptly), and
+removes the PID file. If the PID file is missing or points to a process that
+is no longer running, `stop.sh` cleans up any stale PID file and exits 0. If
+the PID is alive but belongs to an unrelated process (for example, a recycled
+PID from a stale PID file), `stop.sh` refuses to signal it, prints a notice
+to stderr, removes the stale PID file, and exits 1.
 
 ## Features
 

@@ -17,6 +17,25 @@ PORT="${SOVIET_RADIO_PORT:-8080}"
 # SOVIET_RADIO_PID so multiple instances or tests never collide.
 PID_FILE="${SOVIET_RADIO_PID:-/tmp/soviet-radio.$PORT.pid}"
 
+# Post-start readiness timeout in seconds (issue #24); default 15s matches the
+# historical 30 x 0.5s poll loop. Must be a positive integer.
+STARTUP_TIMEOUT_SECONDS="${SOVIET_RADIO_STARTUP_TIMEOUT_SECONDS:-15}"
+case "$STARTUP_TIMEOUT_SECONDS" in
+  ""|*[!0-9]*)
+    echo "startup.sh: invalid SOVIET_RADIO_STARTUP_TIMEOUT_SECONDS '$STARTUP_TIMEOUT_SECONDS' (expected a positive integer)" >&2
+    exit 1
+    ;;
+esac
+# Strip leading zeros so POSIX arithmetic never interprets octal (e.g. 08).
+while [ "${STARTUP_TIMEOUT_SECONDS#0}" != "$STARTUP_TIMEOUT_SECONDS" ] && [ "$STARTUP_TIMEOUT_SECONDS" != "0" ]; do
+  STARTUP_TIMEOUT_SECONDS="${STARTUP_TIMEOUT_SECONDS#0}"
+done
+if [ "$STARTUP_TIMEOUT_SECONDS" -le 0 ]; then
+  echo "startup.sh: invalid SOVIET_RADIO_STARTUP_TIMEOUT_SECONDS '$STARTUP_TIMEOUT_SECONDS' (expected a positive integer)" >&2
+  exit 1
+fi
+MAX_READINESS_ATTEMPTS=$((STARTUP_TIMEOUT_SECONDS * 2))
+
 # Returns 0 iff the supplied HTML body carries the app's title marker
 # ("Soviet Radio" from index.html, present in both dev and production builds).
 has_app_marker() {
@@ -113,10 +132,12 @@ fi
 SERVER_PID=$!
 printf '%s\n' "$SERVER_PID" >"$PID_FILE"
 
-# Wait briefly for soviet-radio itself to bind and answer with its marker
+# Wait for soviet-radio itself to bind and answer with its marker
 # (issue #20: a foreign HTTP 200 on the port must not pass readiness).
+# Polls every 0.5s up to SOVIET_RADIO_STARTUP_TIMEOUT_SECONDS (default 15s,
+# i.e. 30 iterations; issue #24).
 i=0
-while [ "$i" -lt 30 ]; do
+while [ "$i" -lt "$MAX_READINESS_ATTEMPTS" ]; do
   if is_soviet_radio_up 1; then
     exit 0
   fi
@@ -135,5 +156,5 @@ if kill "$SERVER_PID" 2>/dev/null; then
 fi
 rm -f "$PID_FILE"
 
-echo "Server did not become ready; see $LOG_FILE" >&2
+echo "Server did not become ready within ${STARTUP_TIMEOUT_SECONDS}s; see $LOG_FILE" >&2
 exit 1
