@@ -2,6 +2,14 @@
 set -eu
 cd "$(dirname "$0")"
 
+# Preflight: curl is required for the pre-start port check and post-start
+# readiness probes (issue #27). Fail fast with a clear message instead of
+# letting probes fail silently and reporting a misleading readiness timeout.
+if ! command -v curl >/dev/null 2>&1; then
+  echo "startup.sh: required command 'curl' not found in PATH; install curl to run startup.sh (issue #27)" >&2
+  exit 1
+fi
+
 # Log path is configurable (issue #9); keeps the historical default.
 LOG_FILE="${SOVIET_RADIO_LOG:-/tmp/soviet-radio.log}"
 
