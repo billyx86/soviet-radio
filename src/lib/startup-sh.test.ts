@@ -1,4 +1,8 @@
-// CI guard for startup.sh and stop.sh (issues #18, #20, #21, #23, #24).
+// CI guard for startup.sh and stop.sh (issues #18, #20, #21, #23, #24, #27).
+//
+// Preflight (#27): startup.sh checks `command -v curl` before any port probe
+// or server launch, failing fast with a clear stderr message and exit 1 when
+// curl is missing instead of reporting a misleading readiness timeout.
 //
 // Pre-start (#18) and post-start readiness (#20) checks must not claim
 // "soviet-radio is up" just because *something* answers HTTP 200 on the port —
@@ -37,6 +41,9 @@ const FOREIGN_HTML =
   "<!doctype html><html><head><title>llama-swap dashboard</title></head><body>unrelated service</body></html>";
 
 const REAL_SLEEP = ["/bin/sleep", "/usr/bin/sleep"].find((p) => fs.existsSync(p)) ?? "sleep";
+const REAL_SH = ["/bin/sh", "/usr/bin/sh"].find((p) => fs.existsSync(p)) ?? "/bin/sh";
+const REAL_DIRNAME =
+  ["/usr/bin/dirname", "/bin/dirname"].find((p) => fs.existsSync(p)) ?? "/usr/bin/dirname";
 
 /** Start an HTTP server on 127.0.0.1:<ephemeral> driven by a per-request handler. */
 function stubServer(
@@ -533,5 +540,49 @@ test("stop.sh no-ops cleanly on a dead PID (removing stale PID file) and missing
     expect(missingRes.out).toMatch(/no PID file/i);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("startup.sh preflight fails fast with exit 1 and clear stderr message when curl is missing (issue #27)", async () => {
+  // Even with a live responder on the port, missing curl must fail during
+  // preflight before any HTTP probe or server launch is attempted.
+  const { port, getRequestCount, close } = await stubServer((_reqIndex, res) => {
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+    res.end(APP_HTML);
+  });
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "soviet-radio-nocurl-"));
+  const noCurlBin = path.join(tmpDir, "bin");
+  const pidFile = path.join(tmpDir, "server.pid");
+  const invokedSentinel = path.join(tmpDir, "launched.txt");
+
+  try {
+    fs.mkdirSync(noCurlBin, { recursive: true });
+    fs.symlinkSync(REAL_SH, path.join(noCurlBin, "sh"));
+    fs.symlinkSync(REAL_DIRNAME, path.join(noCurlBin, "dirname"));
+
+    // Sentinel stubs for npm/npx to guarantee startup.sh never reaches launch.
+    const sentinelStub = `#!/bin/sh\necho "$0 $*" >>"${invokedSentinel}"\nexit 99\n`;
+    fs.writeFileSync(path.join(noCurlBin, "npm"), sentinelStub, { mode: 0o755 });
+    fs.writeFileSync(path.join(noCurlBin, "npx"), sentinelStub, { mode: 0o755 });
+
+    const { code, stdout, stderr, out } = await runStartup(port, {
+      SOVIET_RADIO_MODE: "dev",
+      SOVIET_RADIO_PID: pidFile,
+      PATH: noCurlBin,
+    });
+
+    expect(code, `expected exit 1, got ${code}\noutput: ${out}`).toBe(1);
+    expect(stderr).toMatch(/curl/i);
+    expect(stderr).toMatch(/required|not found|install/i);
+    expect(stdout).toBe("");
+    expect(out).not.toMatch(/did not become ready/i);
+    expect(out).not.toMatch(/soviet-radio is (already )?up/i);
+    expect(getRequestCount()).toBe(0);
+    expect(fs.existsSync(pidFile)).toBe(false);
+    expect(fs.existsSync(invokedSentinel)).toBe(false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    await close();
   }
 });

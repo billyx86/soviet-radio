@@ -102,6 +102,7 @@ export function StationEditor({ powered, onAdd, onSelect }: Props) {
           <input
             className={fieldCls}
             placeholder="Название / Name"
+            aria-label="Название / Name"
             value={name}
             maxLength={60}
             onChange={(e) => {
@@ -141,6 +142,7 @@ export function StationEditor({ powered, onAdd, onSelect }: Props) {
           <input
             className={fieldCls}
             placeholder="https://example.com/stream.mp3"
+            aria-label="URL потока / Stream URL"
             value={url}
             onChange={(e) => {
               setUrl(e.target.value);
@@ -149,7 +151,9 @@ export function StationEditor({ powered, onAdd, onSelect }: Props) {
           />
 
           {error && (
-            <div className="text-[10px] text-[#c41e3a] tracking-wide">⚠ {error}</div>
+            <div role="alert" className="text-[10px] text-[#c41e3a] tracking-wide">
+              ⚠ {error}
+            </div>
           )}
 
           <div className="flex gap-2">

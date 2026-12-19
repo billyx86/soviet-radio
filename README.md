@@ -6,6 +6,8 @@ A bakelite-and-amber Soviet-era shortwave radio web app with **real** HTML5 inte
 
 ## Quick start
 
+Requires **Node.js** (with `npm`) and **`curl`** (used by `startup.sh` for pre-start port checks and post-start readiness probes; `startup.sh` exits immediately with an error if `curl` is missing).
+
 ```bash
 git clone https://github.com/billyx86/soviet-radio.git
 cd soviet-radio
@@ -61,7 +63,10 @@ distinguished (issue #14, issue #18):
 
 The port is fixed at 8080 by default; set `SOVIET_RADIO_PORT` to override
 it (used by the CI guard, `src/lib/startup-sh.test.ts`, which runs
-`startup.sh` against a stub responder on an ephemeral port). The post-start
+`startup.sh` against a stub responder on an ephemeral port). `startup.sh`
+runs a preflight check for `curl` before probing the port or starting the
+server and exits 1 with an explicit error if `curl` is not in `PATH`
+(issue #27). The post-start
 readiness wait loop applies the same `"Soviet Radio"` marker check so a
 foreign HTTP 200 appearing after startup cannot pass readiness (issue #20),
 and its duration can be tuned via `SOVIET_RADIO_STARTUP_TIMEOUT_SECONDS`
