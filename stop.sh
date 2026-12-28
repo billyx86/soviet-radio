@@ -44,6 +44,40 @@ is_soviet_radio_process() {
   esac
 }
 
+# Returns 0 iff the supplied HTML body carries the app's title marker
+# ("Soviet Radio" from index.html, present in both dev and production builds).
+has_app_marker() {
+  case "$1" in
+    *"Soviet Radio"*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# Probe http://127.0.0.1:$PORT/ and succeed only when it responds 2xx with
+# the app's marker (issue #30).
+is_soviet_radio_up() {
+  command -v curl >/dev/null 2>&1 || return 1
+  _body=$(curl -sf --max-time 1 "http://127.0.0.1:$PORT/") || return 1
+  has_app_marker "$_body"
+}
+
+# Signal the whole process group first (issue #30) so both the npx wrapper and
+# its node/vite child receive the signal; fall back to single-PID signaling
+# when the PID is not a process group leader (e.g. launched without setsid).
+signal_pid_or_group() {
+  _sig="$1"
+  _target="$2"
+  if [ -n "$_sig" ]; then
+    kill "-$_sig" -"$_target" 2>/dev/null \
+      || kill "-$_sig" "$_target" 2>/dev/null \
+      || true
+  else
+    kill -- -"$_target" 2>/dev/null \
+      || kill "$_target" 2>/dev/null \
+      || true
+  fi
+}
+
 if [ ! -f "$PID_FILE" ]; then
   echo "stop.sh: no PID file at $PID_FILE (nothing to stop)"
   exit 0
@@ -82,7 +116,7 @@ if ! is_soviet_radio_process "$pid"; then
   exit 1
 fi
 
-kill "$pid" 2>/dev/null || true
+signal_pid_or_group "" "$pid"
 
 # Wait briefly for a graceful shutdown before escalating to SIGKILL.
 i=0
@@ -92,8 +126,15 @@ while [ "$i" -lt 20 ] && is_running "$pid"; do
 done
 
 if is_running "$pid"; then
-  kill -9 "$pid" 2>/dev/null || true
+  signal_pid_or_group 9 "$pid"
   sleep 0.1
+fi
+
+# Re-probe the port before removing the PID file (issue #30): if the app marker
+# is still being served, fail loudly instead of silently claiming stopped.
+if is_soviet_radio_up; then
+  echo "stop.sh: port $PORT is still serving soviet-radio after signaling pid $pid — inspect the process tree" >&2
+  exit 1
 fi
 
 rm -f "$PID_FILE"
