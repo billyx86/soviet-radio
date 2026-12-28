@@ -32,9 +32,9 @@ Control it with five environment variables:
 
 | Variable | Default | Meaning |
 |----------|---------|---------|
-| `SOVIET_RADIO_MODE` | `auto` | `auto` = production build if `dist/` exists or can be built, else dev server; `dev` = always the Vite dev server (hot reload); `prod` = always the production build, hard-fail if it cannot be built |
+| `SOVIET_RADIO_MODE` | `auto` | `auto` = production build if `dist/` exists or can be built, else dev server; `dev` = always the Vite dev server (hot reload); `prod` = always the production build, hard-fail if it cannot be built (allowed: `auto\|dev\|prod`; invalid values fail fast with exit 1, issue #29) |
 | `SOVIET_RADIO_LOG` | `/tmp/soviet-radio.log` | Where the server logs are written |
-| `SOVIET_RADIO_PORT` | `8080` | Port the server listens on and the port-busy check probes |
+| `SOVIET_RADIO_PORT` | `8080` | Port the server listens on and the port-busy check probes (must be an integer in `1`–`65535`; invalid values fail fast with exit 1, issue #29) |
 | `SOVIET_RADIO_PID` | `/tmp/soviet-radio.<port>.pid` | Where `startup.sh` records the backgrounded server PID and `stop.sh` reads it from |
 | `SOVIET_RADIO_STARTUP_TIMEOUT_SECONDS` | `15` | Maximum seconds `startup.sh` waits in its post-start readiness loop (polled every `0.5s`, so default = 30 checks; must be a positive integer) |
 

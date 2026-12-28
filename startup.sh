@@ -21,9 +21,6 @@ LOG_FILE="${SOVIET_RADIO_LOG:-/tmp/soviet-radio.log}"
 MODE="${SOVIET_RADIO_MODE:-auto}"
 
 PORT="${SOVIET_RADIO_PORT:-8080}"
-# PID file for the backgrounded server (issue #21), overridable via
-# SOVIET_RADIO_PID so multiple instances or tests never collide.
-PID_FILE="${SOVIET_RADIO_PID:-/tmp/soviet-radio.$PORT.pid}"
 
 # Post-start readiness timeout in seconds (issue #24); default 15s matches the
 # historical 30 x 0.5s poll loop. Must be a positive integer.
@@ -43,6 +40,37 @@ if [ "$STARTUP_TIMEOUT_SECONDS" -le 0 ]; then
   exit 1
 fi
 MAX_READINESS_ATTEMPTS=$((STARTUP_TIMEOUT_SECONDS * 2))
+
+# Validate SOVIET_RADIO_MODE (issue #29); empty falls back to 'auto' above.
+case "$MODE" in
+  auto|dev|prod) ;;
+  *)
+    echo "startup.sh: invalid SOVIET_RADIO_MODE '$MODE' (expected auto|dev|prod)" >&2
+    exit 1
+    ;;
+esac
+
+# Validate SOVIET_RADIO_PORT (issue #29): strictly numeric in 1..65535.
+case "$PORT" in
+  ""|*[!0-9]*)
+    echo "startup.sh: invalid SOVIET_RADIO_PORT '$PORT' (expected an integer between 1 and 65535)" >&2
+    exit 1
+    ;;
+esac
+# Strip leading zeros so POSIX arithmetic never interprets octal (e.g. 08080).
+_port_num="$PORT"
+while [ "${_port_num#0}" != "$_port_num" ] && [ "$_port_num" != "0" ]; do
+  _port_num="${_port_num#0}"
+done
+if [ "${#_port_num}" -gt 5 ] || [ "$_port_num" -lt 1 ] || [ "$_port_num" -gt 65535 ]; then
+  echo "startup.sh: invalid SOVIET_RADIO_PORT '$PORT' (expected an integer between 1 and 65535)" >&2
+  exit 1
+fi
+PORT="$_port_num"
+
+# PID file for the backgrounded server (issue #21), overridable via
+# SOVIET_RADIO_PID so multiple instances or tests never collide.
+PID_FILE="${SOVIET_RADIO_PID:-/tmp/soviet-radio.$PORT.pid}"
 
 # Returns 0 iff the supplied HTML body carries the app's title marker
 # ("Soviet Radio" from index.html, present in both dev and production builds).
