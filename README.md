@@ -96,6 +96,13 @@ the PID is alive but belongs to an unrelated process (for example, a recycled
 PID from a stale PID file), `stop.sh` refuses to signal it, prints a notice
 to stderr, removes the stale PID file, and exits 1.
 
+`startup.sh` launches the backgrounded server in its own session and process
+group via `setsid` (when available) so `SIGTERM`/`SIGKILL` reaches both the
+`npx` wrapper and its underlying `vite` child (issue #30). After signaling,
+both `startup.sh` (on readiness-failure cleanup) and `stop.sh` re-probe
+`http://127.0.0.1:<port>/` for the `"Soviet Radio"` marker and warn/fail loudly
+(exit 1, preserving the PID file in `stop.sh`) if the app is still being served.
+
 ## Features
 
 - **Bakelite / wood chassis** aesthetic (charcoal, steel, aged ivory, signal red, amber valve)

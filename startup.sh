@@ -158,12 +158,23 @@ if [ "$MODE" = "prod" ] || [ "$MODE" = "auto" ]; then
   fi
 fi
 
+# Launch the server in its own session/process group via setsid when available
+# (issue #30) so PGID == PID and signals reach both the npx wrapper and its
+# node/vite child. Falls back to plain backgrounding when setsid is unavailable.
 if [ "$run_prod" = "1" ]; then
   # Port passed on the CLI so SOVIET_RADIO_PORT overrides the 8080 baked
   # into package.json / vite.config.ts (default behavior unchanged).
-  npx vite preview --host 0.0.0.0 --port "$PORT" >>"$LOG_FILE" 2>&1 &
+  if command -v setsid >/dev/null 2>&1; then
+    setsid npx vite preview --host 0.0.0.0 --port "$PORT" >>"$LOG_FILE" 2>&1 &
+  else
+    npx vite preview --host 0.0.0.0 --port "$PORT" >>"$LOG_FILE" 2>&1 &
+  fi
 else
-  npx vite --host 0.0.0.0 --port "$PORT" >>"$LOG_FILE" 2>&1 &
+  if command -v setsid >/dev/null 2>&1; then
+    setsid npx vite --host 0.0.0.0 --port "$PORT" >>"$LOG_FILE" 2>&1 &
+  else
+    npx vite --host 0.0.0.0 --port "$PORT" >>"$LOG_FILE" 2>&1 &
+  fi
 fi
 SERVER_PID=$!
 printf '%s\n' "$SERVER_PID" >"$PID_FILE"
@@ -181,16 +192,29 @@ while [ "$i" -lt "$MAX_READINESS_ATTEMPTS" ]; do
   sleep 0.5
 done
 
-# Clean up the backgrounded child and stale PID file on readiness failure
-# (issue #21) so a failed start does not leave an orphan process behind.
-if kill "$SERVER_PID" 2>/dev/null; then
+# Clean up the backgrounded process group and stale PID file on readiness
+# failure (issues #21, #30) so a failed start does not leave an orphan npx
+# wrapper or node/vite child holding the port. Falls back to single-PID kill
+# when SERVER_PID is not a process group leader (e.g. without setsid).
+if kill -- -"$SERVER_PID" 2>/dev/null; then
+  sleep 0.1
+  if kill -0 -"$SERVER_PID" 2>/dev/null; then
+    kill -9 -"$SERVER_PID" 2>/dev/null || true
+  fi
+elif kill "$SERVER_PID" 2>/dev/null; then
   sleep 0.1
   if kill -0 "$SERVER_PID" 2>/dev/null; then
     kill -9 "$SERVER_PID" 2>/dev/null || true
   fi
-  wait "$SERVER_PID" 2>/dev/null || true
 fi
+wait "$SERVER_PID" 2>/dev/null || true
 rm -f "$PID_FILE"
+
+# Re-probe after cleanup (issue #30) so a surviving child still serving the
+# app on $PORT is reported loudly rather than silently orphaned.
+if is_soviet_radio_up 1; then
+  echo "startup.sh: port $PORT is still being served after cleanup — inspect the process tree" >&2
+fi
 
 echo "Server did not become ready within ${STARTUP_TIMEOUT_SECONDS}s; see $LOG_FILE" >&2
 exit 1
