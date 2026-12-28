@@ -79,12 +79,14 @@ export function StationEditor({ powered, onAdd, onSelect }: Props) {
         <button
           type="button"
           onClick={() => setOpen(true)}
+          aria-expanded="false"
+          aria-controls="station-editor-form"
           className="w-full py-1.5 text-[10px] tracking-[0.2em] uppercase text-[#8a7a60] hover:text-[#c4b498] hover:bg-[#1a1510] rounded transition-colors"
         >
           ＋ Своя станция · Add station
         </button>
       ) : (
-        <form onSubmit={submit} className="space-y-2">
+        <form id="station-editor-form" onSubmit={submit} className="space-y-2">
           <div className="flex items-center justify-between">
             <span className="text-[10px] tracking-[0.2em] uppercase text-[#c4b498]">
               Новая станция / New station
@@ -99,10 +101,13 @@ export function StationEditor({ powered, onAdd, onSelect }: Props) {
             </button>
           </div>
 
+          {/* Form controls wire aria-invalid and aria-describedby to the alert when error is set (issue #31). */}
           <input
             className={fieldCls}
             placeholder="Название / Name"
             aria-label="Название / Name"
+            aria-invalid={error ? true : undefined}
+            aria-describedby={error ? "station-editor-error" : undefined}
             value={name}
             maxLength={60}
             onChange={(e) => {
@@ -117,6 +122,8 @@ export function StationEditor({ powered, onAdd, onSelect }: Props) {
               value={band}
               onChange={(e) => onBand(e.target.value as Band)}
               aria-label="Диапазон / Band"
+              aria-invalid={error ? true : undefined}
+              aria-describedby={error ? "station-editor-error" : undefined}
             >
               {BANDS.map((b) => (
                 <option key={b.id} value={b.id}>
@@ -136,6 +143,8 @@ export function StationEditor({ powered, onAdd, onSelect }: Props) {
                 setError(null);
               }}
               aria-label={`Частота / Frequency (${unit})`}
+              aria-invalid={error ? true : undefined}
+              aria-describedby={error ? "station-editor-error" : undefined}
             />
           </div>
 
@@ -143,6 +152,8 @@ export function StationEditor({ powered, onAdd, onSelect }: Props) {
             className={fieldCls}
             placeholder="https://example.com/stream.mp3"
             aria-label="URL потока / Stream URL"
+            aria-invalid={error ? true : undefined}
+            aria-describedby={error ? "station-editor-error" : undefined}
             value={url}
             onChange={(e) => {
               setUrl(e.target.value);
@@ -151,7 +162,11 @@ export function StationEditor({ powered, onAdd, onSelect }: Props) {
           />
 
           {error && (
-            <div role="alert" className="text-[10px] text-[#c41e3a] tracking-wide">
+            <div
+              id="station-editor-error"
+              role="alert"
+              className="text-[10px] text-[#c41e3a] tracking-wide"
+            >
               ⚠ {error}
             </div>
           )}

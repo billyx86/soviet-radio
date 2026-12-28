@@ -1,19 +1,23 @@
-// CI guard for startup.sh and stop.sh (issues #18, #20, #21, #23, #24, #27).
+// CI guard for startup.sh and stop.sh (issues #18, #20, #21, #23, #24, #27, #29, #30).
 //
-// Preflight (#27): startup.sh checks `command -v curl` before any port probe
-// or server launch, failing fast with a clear stderr message and exit 1 when
-// curl is missing instead of reporting a misleading readiness timeout.
+// Preflight (#27) and env validation (#29): startup.sh checks `command -v curl`
+// and validates SOVIET_RADIO_STARTUP_TIMEOUT_SECONDS, SOVIET_RADIO_MODE
+// (auto|dev|prod), and SOVIET_RADIO_PORT (1..65535) before any port probe or
+// server launch, failing fast with a clear stderr message and exit 1.
 //
 // Pre-start (#18) and post-start readiness (#20) checks must not claim
 // "soviet-radio is up" just because *something* answers HTTP 200 on the port —
 // both must verify the response carries the app's marker (the "Soviet Radio"
 // title in index.html, present in both dev and production builds).
 //
-// Process lifecycle (#21, #23): startup.sh records the backgrounded server PID
-// in SOVIET_RADIO_PID (default /tmp/soviet-radio.$PORT.pid), cleans up the
-// child and PID file if readiness fails, and stop.sh verifies the recorded PID
-// belongs to soviet-radio's Vite server before signaling (refusing to signal
-// recycled/unrelated PIDs, removing the stale PID file, and exiting 1).
+// Process lifecycle (#21, #23, #30): startup.sh launches the backgrounded
+// server in its own process group (via setsid when available), records its PID
+// in SOVIET_RADIO_PID (default /tmp/soviet-radio.$PORT.pid), signals the whole
+// process group on readiness failure or stop.sh, and re-probes the port after
+// signaling (warning in startup.sh and failing loudly with exit 1 in stop.sh
+// if the app marker is still being served). stop.sh also verifies the recorded
+// PID belongs to soviet-radio's Vite server before signaling (refusing to
+// signal recycled/unrelated PIDs, removing the stale PID file, and exiting 1).
 //
 // Startup timeout (#24): startup.sh's post-start readiness wait loop polls
 // every 0.5s up to SOVIET_RADIO_STARTUP_TIMEOUT_SECONDS (default 15s = 30
@@ -265,12 +269,20 @@ test("foreign 200 appearing only AFTER pre-start check: exits 1, does not claim 
   }
 });
 
-test("successful start records PID file and stop.sh terminates the process and removes it (issue #21)", async () => {
-  // Request 1 (pre-start check) returns 503; request 2+ answers with the app marker.
+test("successful start records PID file and stop.sh terminates the process and removes it (issues #21, #30)", async () => {
+  let recordedPid = 0;
+  // Request 1 (pre-start check) returns 503; subsequent requests answer with
+  // the app marker while the recorded child is alive, and stop serving once
+  // the child dies so stop.sh's post-signal re-probe (issue #30) sees the
+  // port is no longer serving and exits 0.
   const { port, close } = await stubServer((reqIndex, res) => {
     if (reqIndex === 1) {
       res.writeHead(503);
       res.end("starting");
+      return;
+    }
+    if (recordedPid > 0 && !isPidAlive(recordedPid)) {
+      res.socket?.destroy();
       return;
     }
     res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
@@ -281,7 +293,6 @@ test("successful start records PID file and stop.sh terminates the process and r
   const pidFile = path.join(tmpDir, "server.pid");
   const childPidFile = path.join(tmpDir, "child.pid");
   const fakeBin = createFakeBin(tmpDir, childPidFile);
-  let recordedPid = 0;
 
   try {
     const startRes = await runStartup(port, {
@@ -414,8 +425,8 @@ test("SOVIET_RADIO_STARTUP_TIMEOUT_SECONDS extends readiness loop beyond default
         PATH: `${fakeBin}:${process.env.PATH ?? ""}`,
       });
       expect(res.code, `expected exit 1, got ${res.code}\noutput: ${res.out}`).toBe(1);
-      // 1 pre-start check + 30 readiness checks = 31 requests.
-      expect(getRequestCount()).toBe(31);
+      // 1 pre-start check + 30 readiness checks + 1 post-cleanup re-probe (issue #30) = 32 requests.
+      expect(getRequestCount()).toBe(32);
       expect(res.stderr).toMatch(/did not become ready/i);
       expect(fs.existsSync(pidFile)).toBe(false);
     } finally {
@@ -461,7 +472,7 @@ test("SOVIET_RADIO_STARTUP_TIMEOUT_SECONDS extends readiness loop beyond default
 });
 
 test("SOVIET_RADIO_STARTUP_TIMEOUT_SECONDS shortens readiness loop and rejects invalid values (issue #24)", async () => {
-  // Short timeout: 2s -> 4 readiness probes (+ 1 pre-start check = 5 total requests).
+  // Short timeout: 2s -> 4 readiness probes (+ 1 pre-start check + 1 post-cleanup re-probe = 6 total requests; issue #30).
   const { port, getRequestCount, close } = await stubServer((_reqIndex, res) => {
     res.writeHead(503);
     res.end("never ready");
@@ -480,7 +491,7 @@ test("SOVIET_RADIO_STARTUP_TIMEOUT_SECONDS shortens readiness loop and rejects i
       PATH: `${fakeBin}:${process.env.PATH ?? ""}`,
     });
     expect(shortRes.code, `expected exit 1, got ${shortRes.code}\noutput: ${shortRes.out}`).toBe(1);
-    expect(getRequestCount()).toBe(5);
+    expect(getRequestCount()).toBe(6);
     expect(shortRes.stderr).toMatch(/did not become ready within 2s/i);
     expect(fs.existsSync(pidFile)).toBe(false);
 
@@ -582,6 +593,198 @@ test("startup.sh preflight fails fast with exit 1 and clear stderr message when 
     expect(fs.existsSync(pidFile)).toBe(false);
     expect(fs.existsSync(invokedSentinel)).toBe(false);
   } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    await close();
+  }
+});
+
+test("startup.sh validates SOVIET_RADIO_MODE and SOVIET_RADIO_PORT before probing or launching (issue #29)", async () => {
+  const { port, getRequestCount, close } = await stubServer((_reqIndex, res) => {
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+    res.end(APP_HTML);
+  });
+
+  try {
+    for (const badMode of ["prodt", "production", "DEV"]) {
+      const res = await runStartup(port, { SOVIET_RADIO_MODE: badMode });
+      expect(res.code, `expected exit 1 for mode '${badMode}', got ${res.code}`).toBe(1);
+      expect(res.stderr).toMatch(/invalid SOVIET_RADIO_MODE/i);
+      expect(res.stderr).toContain(`'${badMode}'`);
+      expect(res.stdout).toBe("");
+    }
+
+    for (const badPort of ["abc", "0", "65536", "-1", "8080a", "9999999999"]) {
+      const res = await runScript(startupScript, {
+        SOVIET_RADIO_MODE: "prod",
+        SOVIET_RADIO_PORT: badPort,
+        SOVIET_RADIO_LOG: "/dev/null",
+      });
+      expect(res.code, `expected exit 1 for port '${badPort}', got ${res.code}`).toBe(1);
+      expect(res.stderr).toMatch(/invalid SOVIET_RADIO_PORT/i);
+      expect(res.stdout).toBe("");
+    }
+
+    // No invalid call should have reached the HTTP pre-start probe.
+    expect(getRequestCount()).toBe(0);
+
+    // Empty SOVIET_RADIO_MODE must fall back to 'auto' rather than failing validation.
+    const emptyModeRes = await runStartup(port, { SOVIET_RADIO_MODE: "" });
+    expect(
+      emptyModeRes.code,
+      `expected empty MODE to fall back to auto, got ${emptyModeRes.code}\noutput: ${emptyModeRes.out}`
+    ).toBe(0);
+    expect(emptyModeRes.out).toMatch(/soviet-radio is (already )?up/i);
+    expect(getRequestCount()).toBe(1);
+  } finally {
+    await close();
+  }
+});
+
+test("stop.sh fails loudly with exit 1 when the app marker is still served after signaling (issue #30)", async () => {
+  // Stub server keeps answering APP_HTML forever, modeling a leaked vite child
+  // that survived signaling of the recorded PID.
+  const { port, close } = await stubResponder(APP_HTML);
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "soviet-radio-test-"));
+  const pidFile = path.join(tmpDir, "leaked.pid");
+  const stubVite = spawn(
+    process.execPath,
+    ["-e", "setTimeout(() => {}, 60000)", "--", "vite", "--host", "0.0.0.0", "--port", String(port)],
+    { stdio: "ignore" }
+  );
+  const stubPid = stubVite.pid!;
+
+  try {
+    fs.writeFileSync(pidFile, `${stubPid}\n`);
+
+    const stopRes = await runScript(stopScript, {
+      SOVIET_RADIO_PORT: String(port),
+      SOVIET_RADIO_PID: pidFile,
+    });
+    expect(stopRes.code, `expected exit 1, got ${stopRes.code}\noutput: ${stopRes.out}`).toBe(1);
+    expect(stopRes.stderr).toMatch(/still (being served|serving)/i);
+    expect(stopRes.stderr).toContain(String(port));
+    expect(stopRes.out).not.toMatch(/stopped soviet-radio/i);
+    expect(fs.existsSync(pidFile)).toBe(true);
+  } finally {
+    killQuietly(stubPid);
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    await close();
+  }
+});
+
+test("startup.sh warns on stderr when the port is still served after readiness-failure cleanup (issue #30)", async () => {
+  // Requests 1..5 (pre-start + 4 readiness probes for 2s timeout) return 503;
+  // request 6 (post-cleanup re-probe) returns APP_HTML as if a child survived.
+  const { port, getRequestCount, close } = await stubServer((reqIndex, res) => {
+    if (reqIndex <= 5) {
+      res.writeHead(503);
+      res.end("not ready");
+      return;
+    }
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+    res.end(APP_HTML);
+  });
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "soviet-radio-test-"));
+  const pidFile = path.join(tmpDir, "cleanup-warn.pid");
+  const childPidFile = path.join(tmpDir, "child.pid");
+  const fakeBin = createFakeBin(tmpDir, childPidFile);
+
+  try {
+    const res = await runStartup(port, {
+      SOVIET_RADIO_MODE: "dev",
+      SOVIET_RADIO_PID: pidFile,
+      SOVIET_RADIO_STARTUP_TIMEOUT_SECONDS: "2",
+      PATH: `${fakeBin}:${process.env.PATH ?? ""}`,
+    });
+    expect(res.code, `expected exit 1, got ${res.code}\noutput: ${res.out}`).toBe(1);
+    expect(getRequestCount()).toBe(6);
+    expect(res.stderr).toContain(
+      `startup.sh: port ${port} is still being served after cleanup — inspect the process tree`
+    );
+    expect(res.stderr).toMatch(/did not become ready within 2s/i);
+    expect(fs.existsSync(pidFile)).toBe(false);
+
+    if (fs.existsSync(childPidFile)) {
+      const childPid = Number(fs.readFileSync(childPidFile, "utf8").trim());
+      expect(isPidAlive(childPid)).toBe(false);
+    }
+  } finally {
+    if (fs.existsSync(childPidFile)) {
+      const childPid = Number(fs.readFileSync(childPidFile, "utf8").trim());
+      if (Number.isInteger(childPid) && childPid > 0) killQuietly(childPid);
+    }
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    await close();
+  }
+});
+
+test("startup.sh + stop.sh terminate both wrapper and spawned vite child via process group (issue #30)", async () => {
+  let grandchildPid = 0;
+  const { port, close } = await stubServer((reqIndex, res) => {
+    if (reqIndex === 1) {
+      res.writeHead(503);
+      res.end("starting");
+      return;
+    }
+    if (grandchildPid > 0 && !isPidAlive(grandchildPid)) {
+      res.socket?.destroy();
+      return;
+    }
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+    res.end(APP_HTML);
+  });
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "soviet-radio-pgroup-"));
+  const binDir = path.join(tmpDir, "bin");
+  fs.mkdirSync(binDir, { recursive: true });
+  const pidFile = path.join(tmpDir, "server.pid");
+  const grandchildPidFile = path.join(tmpDir, "grandchild.pid");
+
+  // Fake npx wrapper that spawns a child node process (modeling npx -> vite)
+  // rather than exec-ing directly, so single-PID signaling would orphan the child.
+  fs.writeFileSync(
+    path.join(binDir, "npx"),
+    `#!/bin/sh\n"${process.execPath}" -e 'setTimeout(() => {}, 60000)' -- "$@" &\nprintf '%s\\n' "$!" >"${grandchildPidFile}"\nwait\n`,
+    { mode: 0o755 }
+  );
+  fs.writeFileSync(path.join(binDir, "sleep"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+
+  let wrapperPid = 0;
+  try {
+    const startRes = await runStartup(port, {
+      SOVIET_RADIO_MODE: "dev",
+      SOVIET_RADIO_PID: pidFile,
+      PATH: `${binDir}:${process.env.PATH ?? ""}`,
+    });
+    expect(startRes.code, `expected exit 0, got ${startRes.code}\noutput: ${startRes.out}`).toBe(0);
+
+    wrapperPid = Number(fs.readFileSync(pidFile, "utf8").trim());
+    expect(Number.isInteger(wrapperPid) && wrapperPid > 0).toBe(true);
+
+    // Wait briefly for the fake npx wrapper to record its spawned child PID.
+    for (let attempt = 0; attempt < 40 && !fs.existsSync(grandchildPidFile); attempt += 1) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    expect(fs.existsSync(grandchildPidFile)).toBe(true);
+    grandchildPid = Number(fs.readFileSync(grandchildPidFile, "utf8").trim());
+    expect(Number.isInteger(grandchildPid) && grandchildPid > 0).toBe(true);
+    expect(grandchildPid).not.toBe(wrapperPid);
+    expect(isPidAlive(wrapperPid)).toBe(true);
+    expect(isPidAlive(grandchildPid)).toBe(true);
+
+    const stopRes = await runScript(stopScript, {
+      SOVIET_RADIO_PORT: String(port),
+      SOVIET_RADIO_PID: pidFile,
+    });
+    expect(stopRes.code, `expected exit 0, got ${stopRes.code}\noutput: ${stopRes.out}`).toBe(0);
+    expect(fs.existsSync(pidFile)).toBe(false);
+    expect(isPidAlive(wrapperPid)).toBe(false);
+    expect(isPidAlive(grandchildPid)).toBe(false);
+  } finally {
+    if (wrapperPid > 0) killQuietly(wrapperPid);
+    if (grandchildPid > 0) killQuietly(grandchildPid);
     fs.rmSync(tmpDir, { recursive: true, force: true });
     await close();
   }

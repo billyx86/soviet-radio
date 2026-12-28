@@ -1,12 +1,17 @@
-// Structural accessibility guard for StationEditor.tsx (issue #26).
+// Structural accessibility guard for StationEditor.tsx (issues #26, #31).
 //
 // The test suite runs in pure Node (no DOM/jsdom), so we inspect the TSX
 // source directly to pin:
 // 1. Every form field (<input> and <select>) has a programmatic accessible name
 //    via `aria-label` (not placeholder-only), including the station name and
 //    stream URL inputs while keeping their helpful placeholders.
-// 2. The validation error container carries `role="alert"` so screen readers
-//    announce validation failures immediately.
+// 2. The validation error container carries `role="alert"` and
+//    `id="station-editor-error"` so screen readers announce validation failures
+//    immediately and controls can reference it.
+// 3. The collapsed toggle button exposes `aria-expanded="false"` and
+//    `aria-controls="station-editor-form"` wired to `<form id="station-editor-form">`,
+//    and every control conditionally wires `aria-invalid` and
+//    `aria-describedby="station-editor-error"` when `error` is set (issue #31).
 
 import { test, expect } from "vitest";
 import fs from "node:fs";
@@ -92,4 +97,40 @@ test('validation error container uses role="alert" so screen readers announce it
   const divs = extractJsxTags(errorBlock, "div");
   expect(divs.length).toBeGreaterThanOrEqual(1);
   expect(divs.some((tag) => /\brole="alert"/.test(tag))).toBe(true);
+});
+
+test('collapse toggle wires aria-expanded and aria-controls to form id="station-editor-form" (issue #31)', () => {
+  const buttons = extractJsxTags(source, "button");
+  const toggleButton = buttons.find((tag) => /setOpen\(true\)/.test(tag));
+  expect(toggleButton, "expected collapsed toggle button calling setOpen(true)").toBeDefined();
+  expect(toggleButton).toMatch(/\baria-expanded="false"/);
+  expect(toggleButton).toMatch(/\baria-controls="station-editor-form"/);
+
+  const forms = extractJsxTags(source, "form");
+  expect(forms.length).toBe(1);
+  expect(forms[0]).toMatch(/\bid="station-editor-form"/);
+});
+
+test('error container id and form controls wire aria-invalid and aria-describedby conditionally (issue #31)', () => {
+  const errorBlockMatch = source.match(/\{error\s*&&\s*\(([\s\S]*?)\)\}/);
+  expect(errorBlockMatch, "expected {error && (...)} block in StationEditor.tsx").not.toBeNull();
+
+  const errorDivs = extractJsxTags(errorBlockMatch![1], "div");
+  expect(
+    errorDivs.some((tag) => /\bid="station-editor-error"/.test(tag) && /\brole="alert"/.test(tag))
+  ).toBe(true);
+
+  const inputs = extractJsxTags(source, "input");
+  const selects = extractJsxTags(source, "select");
+  expect(inputs.length).toBe(3);
+  expect(selects.length).toBe(1);
+
+  for (const tag of [...inputs, ...selects]) {
+    expect(tag, `form control missing conditional aria-invalid:\n${tag}`).toMatch(
+      /\baria-invalid=\{[^}]*\berror\b[^}]*\}/
+    );
+    expect(tag, `form control missing conditional aria-describedby:\n${tag}`).toMatch(
+      /\baria-describedby=\{[^}]*\berror\b[^}]*"station-editor-error"[^}]*\}/
+    );
+  }
 });
