@@ -22,8 +22,8 @@ MODE="${SOVIET_RADIO_MODE:-auto}"
 
 PORT="${SOVIET_RADIO_PORT:-8080}"
 
-# Post-start readiness timeout in seconds (issue #24); default 15s matches the
-# historical 30 x 0.5s poll loop. Must be a positive integer.
+# Post-start readiness timeout in seconds (issue #24); default 15s (30 probes
+# at the default 0.5s poll interval). Must be a positive integer.
 STARTUP_TIMEOUT_SECONDS="${SOVIET_RADIO_STARTUP_TIMEOUT_SECONDS:-15}"
 case "$STARTUP_TIMEOUT_SECONDS" in
   ""|*[!0-9]*)
@@ -39,7 +39,30 @@ if [ "$STARTUP_TIMEOUT_SECONDS" -le 0 ]; then
   echo "startup.sh: invalid SOVIET_RADIO_STARTUP_TIMEOUT_SECONDS '$STARTUP_TIMEOUT_SECONDS' (expected a positive integer)" >&2
   exit 1
 fi
-MAX_READINESS_ATTEMPTS=$((STARTUP_TIMEOUT_SECONDS * 2))
+
+# Post-start readiness poll interval in seconds (issue #33); default 0.5s.
+# Must be a positive integer or decimal number (> 0).
+POLL_INTERVAL_SECONDS="${SOVIET_RADIO_POLL_INTERVAL_SECONDS:-0.5}"
+case "$POLL_INTERVAL_SECONDS" in
+  ""|*[!0-9.]*|.*|*.|*.*.*)
+    echo "startup.sh: invalid SOVIET_RADIO_POLL_INTERVAL_SECONDS '$POLL_INTERVAL_SECONDS' (expected a positive number of seconds)" >&2
+    exit 1
+    ;;
+esac
+if ! LC_ALL=C awk -v v="$POLL_INTERVAL_SECONDS" 'BEGIN { exit !(v + 0 > 0) }'; then
+  echo "startup.sh: invalid SOVIET_RADIO_POLL_INTERVAL_SECONDS '$POLL_INTERVAL_SECONDS' (expected a positive number of seconds)" >&2
+  exit 1
+fi
+
+# Compute ceil(STARTUP_TIMEOUT_SECONDS / POLL_INTERVAL_SECONDS) via awk since
+# POSIX sh arithmetic is integer-only (issue #33).
+MAX_READINESS_ATTEMPTS=$(LC_ALL=C awk -v timeout="$STARTUP_TIMEOUT_SECONDS" -v interval="$POLL_INTERVAL_SECONDS" 'BEGIN {
+  q = timeout / interval
+  n = int(q)
+  if (q - n > 1e-9) n++
+  if (n < 1) n = 1
+  printf "%d\n", n
+}')
 
 # Validate SOVIET_RADIO_MODE (issue #29); empty falls back to 'auto' above.
 case "$MODE" in
@@ -181,15 +204,16 @@ printf '%s\n' "$SERVER_PID" >"$PID_FILE"
 
 # Wait for soviet-radio itself to bind and answer with its marker
 # (issue #20: a foreign HTTP 200 on the port must not pass readiness).
-# Polls every 0.5s up to SOVIET_RADIO_STARTUP_TIMEOUT_SECONDS (default 15s,
-# i.e. 30 iterations; issue #24).
+# Polls every SOVIET_RADIO_POLL_INTERVAL_SECONDS (default 0.5s; issue #33)
+# up to SOVIET_RADIO_STARTUP_TIMEOUT_SECONDS (default 15s, i.e. 30 iterations
+# at the default interval; issue #24).
 i=0
 while [ "$i" -lt "$MAX_READINESS_ATTEMPTS" ]; do
   if is_soviet_radio_up 1; then
     exit 0
   fi
   i=$((i + 1))
-  sleep 0.5
+  sleep "$POLL_INTERVAL_SECONDS"
 done
 
 # Clean up the backgrounded process group and stale PID file on readiness

@@ -1,7 +1,8 @@
-// CI guard for startup.sh and stop.sh (issues #18, #20, #21, #23, #24, #27, #29, #30).
+// CI guard for startup.sh and stop.sh (issues #18, #20, #21, #23, #24, #27, #29, #30, #33).
 //
-// Preflight (#27) and env validation (#29): startup.sh checks `command -v curl`
-// and validates SOVIET_RADIO_STARTUP_TIMEOUT_SECONDS, SOVIET_RADIO_MODE
+// Preflight (#27) and env validation (#29, #33): startup.sh checks
+// `command -v curl` and validates SOVIET_RADIO_STARTUP_TIMEOUT_SECONDS,
+// SOVIET_RADIO_POLL_INTERVAL_SECONDS (positive number), SOVIET_RADIO_MODE
 // (auto|dev|prod), and SOVIET_RADIO_PORT (1..65535) before any port probe or
 // server launch, failing fast with a clear stderr message and exit 1.
 //
@@ -19,9 +20,11 @@
 // PID belongs to soviet-radio's Vite server before signaling (refusing to
 // signal recycled/unrelated PIDs, removing the stale PID file, and exiting 1).
 //
-// Startup timeout (#24): startup.sh's post-start readiness wait loop polls
-// every 0.5s up to SOVIET_RADIO_STARTUP_TIMEOUT_SECONDS (default 15s = 30
-// iterations), rejecting non-positive or non-integer values.
+// Startup timeout (#24) & poll interval (#33): startup.sh's post-start
+// readiness wait loop polls every SOVIET_RADIO_POLL_INTERVAL_SECONDS (default
+// 0.5s) up to SOVIET_RADIO_STARTUP_TIMEOUT_SECONDS (default 15s = 30
+// iterations), computing ceil(timeout / interval) attempts and rejecting
+// invalid values.
 //
 // Tests run the real shell scripts against stub HTTP responders on ephemeral
 // ports and harmless stubbed processes — never touching :8080 and never
@@ -506,6 +509,92 @@ test("SOVIET_RADIO_STARTUP_TIMEOUT_SECONDS shortens readiness loop and rejects i
       expect(badRes.code, `expected exit 1 for '${bad}', got ${badRes.code}`).toBe(1);
       expect(badRes.stderr).toMatch(/invalid SOVIET_RADIO_STARTUP_TIMEOUT_SECONDS/i);
     }
+  } finally {
+    if (fs.existsSync(childPidFile)) {
+      const pid = Number(fs.readFileSync(childPidFile, "utf8").trim());
+      if (Number.isInteger(pid) && pid > 0) killQuietly(pid);
+    }
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    await close();
+  }
+});
+
+test("SOVIET_RADIO_POLL_INTERVAL_SECONDS controls readiness poll cadence and rejects invalid values (issue #33)", async () => {
+  const { port, getRequestCount, close } = await stubServer((_reqIndex, res) => {
+    res.writeHead(503);
+    res.end("never ready");
+  });
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "soviet-radio-poll-"));
+  const pidFile = path.join(tmpDir, "poll.pid");
+  const childPidFile = path.join(tmpDir, "child.pid");
+  const sleepArgsFile = path.join(tmpDir, "sleep-args.txt");
+  const fakeBin = createFakeBin(tmpDir, childPidFile);
+  // Record sleep arguments while remaining instant so we verify the configured
+  // interval is passed to sleep (not hardcoded 0.5).
+  fs.writeFileSync(
+    path.join(fakeBin, "sleep"),
+    `#!/bin/sh\nprintf '%s\\n' "$*" >>"${sleepArgsFile}"\nexit 0\n`,
+    { mode: 0o755 }
+  );
+
+  try {
+    // 1. Invalid values fail fast with exit 1 before probing or launching anything.
+    for (const bad of ["abc", "0", "-1", "1.2.3", "0.0", ".5", "1."]) {
+      const badRes = await runStartup(port, {
+        SOVIET_RADIO_MODE: "dev",
+        SOVIET_RADIO_PID: pidFile,
+        SOVIET_RADIO_STARTUP_TIMEOUT_SECONDS: "2",
+        SOVIET_RADIO_POLL_INTERVAL_SECONDS: bad,
+        PATH: `${fakeBin}:${process.env.PATH ?? ""}`,
+      });
+      expect(badRes.code, `expected exit 1 for '${bad}', got ${badRes.code}`).toBe(1);
+      expect(badRes.stderr).toMatch(/invalid SOVIET_RADIO_POLL_INTERVAL_SECONDS/i);
+      expect(badRes.stdout).toBe("");
+    }
+    expect(getRequestCount()).toBe(0);
+    expect(fs.existsSync(pidFile)).toBe(false);
+    expect(fs.existsSync(childPidFile)).toBe(false);
+
+    // 2. Interval "1" with timeout "2" -> ceil(2 / 1) = 2 readiness probes
+    // (+ 1 pre-start check + 1 post-cleanup re-probe = 4 total requests).
+    const res = await runStartup(port, {
+      SOVIET_RADIO_MODE: "dev",
+      SOVIET_RADIO_PID: pidFile,
+      SOVIET_RADIO_STARTUP_TIMEOUT_SECONDS: "2",
+      SOVIET_RADIO_POLL_INTERVAL_SECONDS: "1",
+      PATH: `${fakeBin}:${process.env.PATH ?? ""}`,
+    });
+    expect(res.code, `expected exit 1, got ${res.code}\noutput: ${res.out}`).toBe(1);
+    expect(getRequestCount()).toBe(4);
+    expect(res.stderr).toMatch(/did not become ready/i);
+    expect(fs.existsSync(pidFile)).toBe(false);
+
+    const sleepArgs = fs.readFileSync(sleepArgsFile, "utf8").trim().split("\n");
+    expect(sleepArgs.filter((arg) => arg === "1")).toHaveLength(2);
+    expect(sleepArgs).not.toContain("0.5");
+
+    if (fs.existsSync(childPidFile)) {
+      const pid = Number(fs.readFileSync(childPidFile, "utf8").trim());
+      expect(isPidAlive(pid)).toBe(false);
+    }
+
+    // 3. Non-divisible ratio uses ceil: timeout "1" with interval "0.3" ->
+    // ceil(1 / 0.3) = 4 readiness probes (+ 1 pre-start + 1 post-cleanup = 6 requests).
+    const countBeforeCeil = getRequestCount();
+    fs.rmSync(sleepArgsFile, { force: true });
+    const ceilRes = await runStartup(port, {
+      SOVIET_RADIO_MODE: "dev",
+      SOVIET_RADIO_PID: pidFile,
+      SOVIET_RADIO_STARTUP_TIMEOUT_SECONDS: "1",
+      SOVIET_RADIO_POLL_INTERVAL_SECONDS: "0.3",
+      PATH: `${fakeBin}:${process.env.PATH ?? ""}`,
+    });
+    expect(ceilRes.code, `expected exit 1, got ${ceilRes.code}\noutput: ${ceilRes.out}`).toBe(1);
+    expect(getRequestCount() - countBeforeCeil).toBe(6);
+    expect(ceilRes.stderr).toMatch(/did not become ready/i);
+    const ceilSleepArgs = fs.readFileSync(sleepArgsFile, "utf8").trim().split("\n");
+    expect(ceilSleepArgs.filter((arg) => arg === "0.3")).toHaveLength(4);
   } finally {
     if (fs.existsSync(childPidFile)) {
       const pid = Number(fs.readFileSync(childPidFile, "utf8").trim());

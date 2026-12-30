@@ -28,7 +28,7 @@ can be built, and falls back to the **dev server** if the build fails. See
 ./startup.sh                 # auto: prod build if possible, else dev
 ```
 
-Control it with five environment variables:
+Control it with six environment variables:
 
 | Variable | Default | Meaning |
 |----------|---------|---------|
@@ -36,7 +36,8 @@ Control it with five environment variables:
 | `SOVIET_RADIO_LOG` | `/tmp/soviet-radio.log` | Where the server logs are written |
 | `SOVIET_RADIO_PORT` | `8080` | Port the server listens on and the port-busy check probes (must be an integer in `1`–`65535`; invalid values fail fast with exit 1, issue #29) |
 | `SOVIET_RADIO_PID` | `/tmp/soviet-radio.<port>.pid` | Where `startup.sh` records the backgrounded server PID and `stop.sh` reads it from |
-| `SOVIET_RADIO_STARTUP_TIMEOUT_SECONDS` | `15` | Maximum seconds `startup.sh` waits in its post-start readiness loop (polled every `0.5s`, so default = 30 checks; must be a positive integer) |
+| `SOVIET_RADIO_STARTUP_TIMEOUT_SECONDS` | `15` | Maximum seconds `startup.sh` waits in its post-start readiness loop (polled every `SOVIET_RADIO_POLL_INTERVAL_SECONDS`, default `0.5s` = 30 checks; must be a positive integer) |
+| `SOVIET_RADIO_POLL_INTERVAL_SECONDS` | `0.5` | Seconds `startup.sh` sleeps between post-start readiness probes (positive number, e.g. `0.5`, `1`, `2`; invalid values fail fast with exit 1, issue #33) |
 
 ```bash
 SOVIET_RADIO_MODE=dev ./startup.sh          # force dev server
@@ -69,8 +70,9 @@ server and exits 1 with an explicit error if `curl` is not in `PATH`
 (issue #27). The post-start
 readiness wait loop applies the same `"Soviet Radio"` marker check so a
 foreign HTTP 200 appearing after startup cannot pass readiness (issue #20),
-and its duration can be tuned via `SOVIET_RADIO_STARTUP_TIMEOUT_SECONDS`
-(default `15` seconds, polled every `0.5s`; issue #24).
+and its duration and cadence can be tuned via
+`SOVIET_RADIO_STARTUP_TIMEOUT_SECONDS` (default `15` seconds; issue #24)
+and `SOVIET_RADIO_POLL_INTERVAL_SECONDS` (default `0.5` seconds; issue #33).
 
 ## Stopping the server
 
